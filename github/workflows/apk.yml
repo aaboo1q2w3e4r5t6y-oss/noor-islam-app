@@ -1,0 +1,210 @@
+name: Build Noor Al-Islam APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies & Add Android
+        run: |
+          npm install
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          mkdir -p www
+          cp index.html manifest.webmanifest sw.js icon-192.png icon-512.png salawat.mp3 www/
+          npx cap add android
+
+      - name: Inject Native Permissions, Sound & Background Receiver
+        run: |
+          # 1. نسخ ملف الصوت لموارد الأندرويد
+          mkdir -p android/app/src/main/res/raw
+          cp salawat.mp3 android/app/src/main/res/raw/salawat.mp3
+
+          # 2. إضافة جميع الصلاحيات في AndroidManifest.xml
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          PERMS='<uses-permission android:name="android.permission.INTERNET" />\
+          <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\
+          <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\
+          <uses-permission android:name="android.permission.CAMERA" />\
+          <uses-permission android:name="android.permission.RECORD_AUDIO" />\
+          <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\
+          <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\
+          <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />\
+          <uses-permission android:name="android.permission.USE_EXACT_ALARM" />\
+          <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\
+          <uses-permission android:name="android.permission.WAKE_LOCK" />\
+          <uses-permission android:name="android.permission.VIBRATE" />\
+          <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />'
+          sed -i "s|<application|$PERMS\n    <application|" "$MANIFEST"
+
+          # 3. تسجيل المستقبل في الخلفية داخل AndroidManifest.xml
+          PKG=$(grep -oP 'package="\K[^"]+' "$MANIFEST" || echo "com.noor.islam")
+          PKG_PATH=$(echo "$PKG" | tr '.' '/')
+          mkdir -p "android/app/src/main/java/$PKG_PATH"
+
+          RECEIVER_XML='<receiver android:name=".SalawatReceiver" android:enabled="true" android:exported="true">\
+              <intent-filter>\
+                  <action android:name="android.intent.action.BOOT_COMPLETED" />\
+              </intent-filter>\
+          </receiver>'
+          sed -i "s|</application>|$RECEIVER_XML\n    </application>|" "$MANIFEST"
+
+          # 4. إنشاء كود الجافا المسؤول عن الإشعار والصوت والتطبيق مغلق
+          cat <<EOF > "android/app/src/main/java/$PKG_PATH/SalawatReceiver.java"
+          package $PKG;
+
+          import android.app.*;
+          import android.content.*;
+          import android.media.AudioAttributes;
+          import android.net.Uri;
+          import android.os.*;
+          import androidx.core.app.NotificationCompat;
+
+          public class SalawatReceiver extends BroadcastReceiver {
+              public static final String CHANNEL_ID = "salawat_voice_channel_v1";
+
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  SharedPreferences prefs = context.getSharedPreferences("NoorPrefs", Context.MODE_PRIVATE);
+                  int intervalMin = prefs.getInt("interval_min", 10);
+                  if (intervalMin <= 0) return;
+
+                  if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+                      scheduleNext(context, intervalMin);
+                      return;
+                  }
+
+                  showNotificationWithVoice(context);
+                  scheduleNext(context, intervalMin);
+              }
+
+              private void showNotificationWithVoice(Context context) {
+                  NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                  Uri soundUri = Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.salawat);
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationChannel channel = new NotificationChannel(
+                          CHANNEL_ID, "تذكير الصلاة على النبي ﷺ", NotificationManager.IMPORTANCE_HIGH
+                      );
+                      AudioAttributes attrs = new AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                          .build();
+                      channel.setSound(soundUri, attrs);
+                      channel.enableVibration(true);
+                      nm.createNotificationChannel(channel);
+                  }
+
+                  Intent openIntent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+                  PendingIntent pi = PendingIntent.getActivity(context, 0, openIntent, PendingIntent.FLAG_IMMUTABLE);
+
+                  NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+                      .setSmallIcon(android.R.drawable.ic_dialog_info)
+                      .setContentTitle("نور الإسلام ﷺ")
+                      .setContentText("صلِّ على النبي ﷺ — اللهم صلِّ وسلم على نبينا محمد")
+                      .setSound(soundUri)
+                      .setPriority(NotificationCompat.PRIORITY_MAX)
+                      .setAutoCancel(true)
+                      .setContentIntent(pi);
+
+                  nm.notify(1001, builder.build());
+              }
+
+              public static void scheduleNext(Context context, int minutes) {
+                  SharedPreferences prefs = context.getSharedPreferences("NoorPrefs", Context.MODE_PRIVATE);
+                  prefs.edit().putInt("interval_min", minutes).apply();
+
+                  AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+                  Intent i = new Intent(context, SalawatReceiver.class);
+                  PendingIntent pi = PendingIntent.getBroadcast(context, 1001, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+                  if (minutes <= 0) {
+                      am.cancel(pi);
+                      return;
+                  }
+
+                  long triggerAt = System.currentTimeMillis() + (minutes * 60L * 1000L);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                      am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                  } else {
+                      am.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                  }
+              }
+          }
+          EOF
+
+          # 5. ربط واجهة التطبيق بكود الأندرويد لطلب الصلاحيات وضبط المؤقت
+          MAIN_ACT="android/app/src/main/java/$PKG_PATH/MainActivity.java"
+          cat <<EOF > "$MAIN_ACT"
+          package $PKG;
+
+          import android.Manifest;
+          import android.content.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.webkit.*;
+          import androidx.core.app.ActivityCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  SalawatReceiver.scheduleNext(this, 10);
+                  this.bridge.getWebView().addJavascriptInterface(new Object() {
+                      @JavascriptInterface
+                      public void setReminderMinutes(int mins) {
+                          SalawatReceiver.scheduleNext(MainActivity.this, mins);
+                      }
+                      @JavascriptInterface
+                      public void requestAllPerms() {
+                          runOnUiThread(() -> {
+                              ActivityCompat.requestPermissions(MainActivity.this, new String[]{
+                                  Manifest.permission.ACCESS_FINE_LOCATION,
+                                  Manifest.permission.ACCESS_COARSE_LOCATION,
+                                  Manifest.permission.CAMERA,
+                                  Manifest.permission.RECORD_AUDIO,
+                                  Manifest.permission.POST_NOTIFICATIONS
+                              }, 101);
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                  Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                                  intent.setData(Uri.parse("package:" + getPackageName()));
+                                  try { startActivity(intent); } catch (Exception ignored) {}
+                              }
+                          });
+                      }
+                  }, "AndroidNative");
+              }
+          }
+          EOF
+          npx cap sync android
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Noor-Al-Islam-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
