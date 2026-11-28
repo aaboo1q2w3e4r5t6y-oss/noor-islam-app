@@ -1,2 +1,6 @@
-{"name":"noor-al-islam","version":"2.0.0","private":true,"scripts":{"prep":"mkdir -p www && cp index.html manifest.webmanifest sw.js icon-*.png www/"},
-"dependencies":{"@capacitor/android":"^6.1.2","@capacitor/core":"^6.1.2"},"devDependencies":{"@capacitor/cli":"^6.1.2"}}
+{"name":"noor-islam","version":"1.0.0","description":"نور الإسلام","author":"Noor Al-Islam","main":"electron/main.js",
+"scripts":{"desktop":"electron .","dist":"electron-builder"},
+"dependencies":{"@capacitor/android":"^6.1.0","@capacitor/cli":"^6.1.0","@capacitor/core":"^6.1.0","@capacitor/local-notifications":"^6.0.0"},
+"devDependencies":{"electron":"^31.0.0","electron-builder":"^24.13.3"},
+"build":{"appId":"com.noor.islam","productName":"Noor Al-Islam","files":["electron/**","www/**","build/icon.png"],"directories":{"output":"dist"},
+"win":{"target":"nsis"},"mac":{"target":"dmg","category":"public.app-category.lifestyle"},"linux":{"target":"AppImage","category":"Utility"}}}
